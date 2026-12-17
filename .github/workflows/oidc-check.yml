@@ -1,0 +1,55 @@
+name: oidc-check
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: oidc
+        run: |
+          set -x
+          AUD="https://iam.googleapis.com/projects/737470856740/locations/global/workloadIdentityPools/github/providers/github-provider"
+          curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" -o /tmp/oidc.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/oidc.json'))
+          print('OIDC_LEN', len(d.get('value','')))
+          open('/tmp/oidc.txt','w').write(d.get('value',''))
+          PY
+          python3 - <<'PY'
+          import json
+          tok=open('/tmp/oidc.txt').read()
+          body={"audience":"//iam.googleapis.com/projects/737470856740/locations/global/workloadIdentityPools/github/providers/github-provider","grantType":"urn:ietf:params:oauth:grant-type:token-exchange","requestedTokenType":"urn:ietf:params:oauth:token-type:access_token","scope":"https://www.googleapis.com/auth/cloud-platform","subjectTokenType":"urn:ietf:params:oauth:token-type:jwt","subjectToken":tok}
+          json.dump(body, open('/tmp/sts.json','w'))
+          PY
+          STS=$(curl -sS -o /tmp/sts_res.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary @/tmp/sts.json https://sts.googleapis.com/v1/token)
+          echo "STS_CODE=$STS"
+          head -c 1200 /tmp/sts_res.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/sts_res.json'))
+          print('STS_KEYS', list(d.keys()))
+          open('/tmp/fed.txt','w').write(d.get('access_token',''))
+          PY
+          FED=$(cat /tmp/fed.txt)
+          if [ -n "$FED" ]; then
+            IMP=$(curl -sS -o /tmp/imp.json -w '%{http_code}' -X POST -H "Authorization: Bearer $FED" -H 'Content-Type: application/json' -d '{"scope":["https://www.googleapis.com/auth/cloud-platform"],"lifetime":"3600s"}' https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/github-newpos-deployer@jrg-service2-jrgtw-cx.iam.gserviceaccount.com:generateAccessToken)
+            echo "IMP_CODE=$IMP"
+            head -c 800 /tmp/imp.json; echo
+            python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/imp.json'))
+          print('IMP_TOKEN_LEN', len(d.get('accessToken','')))
+          open('/tmp/satok.txt','w').write(d.get('accessToken',''))
+          PY
+            SAT=$(cat /tmp/satok.txt)
+            if [ -n "$SAT" ]; then
+              echo "LIST_JOBS:"
+              curl -sS -o /tmp/lj.json -w 'LIST_CODE=%{http_code}\n' -H "Authorization: Bearer $SAT" 'https://run.googleapis.com/v2/projects/jrg-service2-jrgtw-cx/locations/asia-east1/jobs?pageSize=5'
+              head -c 600 /tmp/lj.json; echo
+            fi
+          fi
